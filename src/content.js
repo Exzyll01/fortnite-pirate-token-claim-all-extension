@@ -57,11 +57,35 @@
     return [...offers.values()];
   }
 
+  // the jam tracks tab is its own route; offerId/pricing sit under forSale there
+  async function loadJamTracks() {
+    try {
+      const d = await getData('/item-shop/jam-tracks.data?_routes=routes%2Fitem-shop.jam-tracks._index');
+      const list = d?.['routes/item-shop.jam-tracks._index']?.data?.jamTracks || [];
+      return list
+        .filter((j) => j?.forSale?.offerId && j.forSale.pricing)
+        .map((j) => ({
+          ...j,
+          offerId: j.forSale.offerId,
+          pricing: j.forSale.pricing,
+          title: j.artist ? `${j.artist} - ${j.title}` : j.title,
+          image: j.media?.albumArtUrl ? { sm: j.media.albumArtUrl } : undefined,
+        }));
+    } catch (_) { return []; }
+  }
+
   async function loadShop() {
-    const d = await getData('/item-shop.data?_routes=routes%2Fitem-shop._index');
+    const [d, jams] = await Promise.all([
+      getData('/item-shop.data?_routes=routes%2Fitem-shop._index'),
+      loadJamTracks(),
+    ]);
     const data = d?.['routes/item-shop._index']?.data;
     if (!data) throw new Error("Couldn't read the Item Shop");
-    return { loggedIn: data.isLoggedIn !== false, offers: collectOffers(data) };
+    const shopOffers = collectOffers(data);
+    const all = new Map(shopOffers.map((o) => [o.offerId, o]));
+    for (const j of jams) if (!all.has(j.offerId)) all.set(j.offerId, j);
+    // token check uses the main shop only so the jam track catalog can't skew it
+    return { loggedIn: data.isLoggedIn !== false, offers: [...all.values()], shopOffers };
   }
 
   async function getCsrf() {
@@ -135,7 +159,7 @@
       ui.status('Reading the shop…');
       const [shop, csrf0, startBal] = await Promise.all([loadShop(), getCsrf().catch((e) => e), getBalance()]);
       if (!shop.loggedIn) { ui.notice('signin'); return; }
-      if (!hasToken(shop.offers)) { ui.notice('notoken'); return; }
+      if (!hasToken(shop.shopOffers)) { ui.notice('notoken'); return; }
       if (csrf0 instanceof Error) throw csrf0;
       const csrf = { value: csrf0 };
 
@@ -264,7 +288,7 @@
     const shop = liveShop || pageShop();
     if (!shop) return { n: state.remaining, block: '' };
     if (!shop.loggedIn) return { n: null, block: 'signin' };
-    if (!hasToken(shop.offers)) return { n: null, block: 'notoken' };
+    if (!hasToken(shop.shopOffers || shop.offers)) return { n: null, block: 'notoken' };
     const free = shop.offers.filter((o) => !owned(o) && isFree(o)).length;
     return { n: state.remaining != null ? Math.min(state.remaining, free) : free, block: '' };
   }
